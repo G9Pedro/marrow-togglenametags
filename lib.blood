@@ -1,0 +1,249 @@
+namespace togglenametags
+
+// Keys that hide name tags and boss bars and show your own name tag.
+// Written new in Blood after the behaviour of Greek/ToggleNametags (CC0-1.0).
+// Upstream skips the drawing in Minecraft. Marrow hides tags entity by entity, at most 256,
+// so the nearest ones are chosen again each tick while tags are off.
+
+/// Name tags are drawn up to 64 blocks away; the camera can stand a few blocks off the player.
+priv const RANGE: f64 = 72.0f64
+
+priv const MAX_FOUND: u64 = 2048u64
+
+/// The most name tags Marrow hides for one mod.
+priv const MAX_HIDDEN: u64 = 256u64
+
+pub struct Options {
+    pub nametags: bool
+    pub self_tag: bool
+    pub bossbar: bool
+    /// Part of Minecraft's default name tag background, `0` to `1`.
+    pub opacity: f32
+    pub shadow: bool
+}
+
+struct Near {
+    pub far: f64
+    pub id: ai.EntityId
+}
+
+pub struct State {
+    pub options: Options
+    /// Entities whose name tags this mod hides right now.
+    pub hidden: Vec<ai.EntityId>
+    wanted: Vec<Near>
+    found: Vec<ai.EntityId>
+}
+
+priv fn fresh() -> std.Box<State> {
+    let found: Vec<ai.EntityId> = Vec.new<ai.EntityId>()
+    for _ in 0u64..MAX_FOUND {
+        found.push(ai.ENTITY_NULL)
+    }
+    std.Box.new<State>(State {
+        options: Options { nametags: true, self_tag: false, bossbar: true, opacity: 1.0f32, shadow: false }
+        hidden: Vec.new<ai.EntityId>()
+        wanted: Vec.new<Near>()
+        found: found
+    })
+}
+
+priv fn read_options() -> Options needs { marrow.Save } {
+    Options {
+        nametags: marrow.cfg_bool("renderNametags", true)
+        self_tag: marrow.cfg_bool("renderSelfNametag", false)
+        bossbar: marrow.cfg_bool("renderBossbar", true)
+        opacity: marrow.cfg_f32("nametagOpacity", 1.0f32)
+        shadow: marrow.cfg_bool("renderNametagTextShadow", false)
+    }
+}
+
+/// Upstream's 100% is a background alpha of 0.25, Minecraft's default. At 100% the player's own
+/// Text Background setting stays.
+priv fn apply_style(o: Options) needs { marrow.Gpu } {
+    let alpha: f32 = if o.opacity < 1.0f32 {
+        std.num.max<f32>(o.opacity, 0.0f32) * 0.25f32
+    } else {
+        marrow.NAME_TAG_BG_INHERIT
+    }
+    let _: bool = marrow.Gpu.set_name_tag_style(alpha, if o.shadow { marrow.NAME_TAG_SHADOW } else { 0u32 })
+}
+
+priv fn apply_bossbar(o: Options) needs { marrow.Ui } {
+    let _: bool = marrow.Ui.set_hud_suppress(if o.bossbar { 0u32 } else { marrow.HUD_SUPPRESS_BOSSBAR })
+}
+
+/// Minecraft then draws your own name in third person, with team colours and the scoreboard line.
+priv fn apply_self(o: Options) needs { marrow.Gpu } {
+    let _: bool = marrow.Gpu.set_own_name_tag(o.self_tag)
+}
+
+priv fn reload() needs { marrow.Core, marrow.Ui, marrow.Save, marrow.Gpu } {
+    let .Some(lease) = marrow.state_claim_client<std.Box<State>>() { fresh() } else { return }
+    defer marrow.state_release<std.Box<State>>(move lease)
+    let v: [State] = std.Box.view_of_mut<State>(mut lease.value)
+    v[0u64].options = read_options()
+    apply_bossbar(v[0u64].options)
+    apply_self(v[0u64].options)
+    apply_style(v[0u64].options)
+}
+
+pub fn on_init() needs { marrow.Core, marrow.Ui, marrow.Save, marrow.Gpu } {
+    reload()
+}
+
+pub fn on_config_reload() needs { marrow.Core, marrow.Ui, marrow.Save, marrow.Gpu } {
+    reload()
+}
+
+/// A short grey chat line, in the player's language where the mod has it.
+priv fn say(key: str, english: str) needs { marrow.Ui } {
+    let line: str = "{\"translate\":\"message.togglenametags.$key\",\"fallback\":\"$english\",\"color\":\"dark_gray\"}"
+    let _: bool = marrow.Ui.add_client_message(line, marrow.CLIENT_MSG_SYSTEM | marrow.MSG_FLAG_JSON)
+}
+
+priv fn keep(key: str, value: bool) needs { marrow.Save } {
+    marrow.Save.cfg_set(key, if value { "true" } else { "false" })
+    let _: bool = marrow.Save.cfg_flush()
+}
+
+priv fn pressed(id: str) -> bool needs { marrow.Input } {
+    marrow.Input.keybind_just_pressed(marrow.channel_hash(id))
+}
+
+priv fn keys(mut st: State) needs { marrow.Input, marrow.Ui, marrow.Save, marrow.Gpu } {
+    if pressed("togglenametags:nametags") {
+        st.options.nametags = !st.options.nametags
+        keep("renderNametags", st.options.nametags)
+        if st.options.nametags {
+            say("nametags.shown", "Nametags are now shown!")
+        } else if st.options.self_tag {
+            say("nametags.hidden_except_yours", "Nametags are now hidden (except yours)!")
+        } else {
+            say("nametags.hidden", "Nametags are now hidden!")
+        }
+    }
+    if pressed("togglenametags:bossbar") {
+        st.options.bossbar = !st.options.bossbar
+        keep("renderBossbar", st.options.bossbar)
+        apply_bossbar(st.options)
+        if st.options.bossbar {
+            say("bossbar.shown", "The bossbar is visible!")
+        } else {
+            say("bossbar.hidden", "The bossbar is hidden!")
+        }
+    }
+    if pressed("togglenametags:self") {
+        st.options.self_tag = !st.options.self_tag
+        keep("renderSelfNametag", st.options.self_tag)
+        apply_self(st.options)
+        if st.options.self_tag {
+            say("self.shown", "Your nametag is visible!")
+        } else {
+            say("self.hidden", "Your nametag is hidden!")
+        }
+    }
+}
+
+/// Whether Minecraft can put a name over this entity.
+priv fn can_have_tag(id: ai.EntityId, e: marrow.EntityInfo) -> bool needs { marrow.WorldRead } {
+    if (e.flags & marrow.ENTITY_FLAG_PLAYER) != 0u32 {
+        return true
+    }
+    // A framed item shows its own name.
+    if e.type_hash == marrow.channel_hash("minecraft:item_frame")
+        || e.type_hash == marrow.channel_hash("minecraft:glow_item_frame")
+    {
+        return true
+    }
+    let none: [u8; 1] = [0u8]
+    marrow.WorldRead.entity_custom_name(id, mut none[0u64..0u64]) >= 0i64
+}
+
+/// Moves the nearest `MAX_HIDDEN` entries to the front.
+priv fn nearest_first(mut list: Vec<Near>) {
+    for i in 0u64..MAX_HIDDEN {
+        let best: u64 = i
+        for j in (i + 1u64)..list.len() {
+            if list[j].far < list[best].far {
+                best = j
+            }
+        }
+        if best != i {
+            let a: ai.EntityId = list[i].id
+            let af: f64 = list[i].far
+            list[i].id = list[best].id
+            list[i].far = list[best].far
+            list[best].id = a
+            list[best].far = af
+        }
+    }
+}
+
+/// Shows every tag this mod hid, then hides those that are near now if tags are off.
+/// Both happen between two frames, so nothing flickers.
+priv fn refresh(mut st: State) needs { marrow.WorldRead, marrow.Gpu } {
+    for i in 0u64..st.hidden.len() {
+        let _: bool = marrow.Gpu.entity_name_tag_set_hidden(st.hidden[i], false)
+    }
+    st.hidden.clear()
+    if st.options.nametags {
+        return
+    }
+    let cam: marrow.CameraPose = marrow.Gpu.camera_pose()
+    let low: marrow.Vec3d = marrow.Vec3d { x: cam.x - RANGE, y: cam.y - RANGE, z: cam.z - RANGE }
+    let high: marrow.Vec3d = marrow.Vec3d { x: cam.x + RANGE, y: cam.y + RANGE, z: cam.z + RANGE }
+    let count: u64 = marrow.WorldRead.entity_query_box(cam.dim, low, high, mut st.found.items.slice_mut(0u64, MAX_FOUND)).to_u64()
+    st.wanted.clear()
+    let me: ai.EntityId = marrow.WorldRead.local_player_entity()
+    for i in 0u64..count {
+        let id: ai.EntityId = st.found[i]
+        // "Hidden (except yours)".
+        if st.options.self_tag && id == me {
+            continue
+        }
+        let .Some(e) = marrow.WorldRead.entity_get(id) else { continue }
+        if !can_have_tag(id, e) {
+            continue
+        }
+        let dx: f64 = e.pos.x - cam.x
+        let dy: f64 = e.pos.y - cam.y
+        let dz: f64 = e.pos.z - cam.z
+        st.wanted.push(Near { far: dx * dx + dy * dy + dz * dz, id: id })
+    }
+    if st.wanted.len() > MAX_HIDDEN {
+        nearest_first(mut st.wanted)
+    }
+    for i in 0u64..std.num.min<u64>(st.wanted.len(), MAX_HIDDEN) {
+        let id: ai.EntityId = st.wanted[i].id
+        if marrow.Gpu.entity_name_tag_set_hidden(id, true) {
+            st.hidden.push(id)
+        }
+    }
+}
+
+pub fn on_client_tick() needs { marrow.Core, marrow.Input, marrow.Ui, marrow.Save, marrow.WorldRead, marrow.Gpu } {
+    let .Some(lease) = marrow.state_claim_client<std.Box<State>>() { fresh() } else { return }
+    defer marrow.state_release<std.Box<State>>(move lease)
+    let v: [State] = std.Box.view_of_mut<State>(mut lease.value)
+    keys(mut v[0u64])
+    if !v[0u64].options.nametags || !v[0u64].hidden.is_empty() {
+        refresh(mut v[0u64])
+    }
+}
+
+/// Shows every name tag again before the mod goes.
+priv fn show_all() needs { marrow.Core, marrow.WorldRead, marrow.Gpu } {
+    let .Some(lease) = marrow.state_claim_client<std.Box<State>>() { fresh() } else { return }
+    defer marrow.state_release<std.Box<State>>(move lease)
+    let v: [State] = std.Box.view_of_mut<State>(mut lease.value)
+    v[0u64].options.nametags = true
+    refresh(mut v[0u64])
+}
+
+pub fn on_shutdown() needs { marrow.Core, marrow.Ui, marrow.WorldRead, marrow.Gpu } {
+    show_all()
+    let _: bool = marrow.Ui.set_hud_suppress(0u32)
+    let _: bool = marrow.Gpu.set_name_tag_style(marrow.NAME_TAG_BG_INHERIT, 0u32)
+    marrow.state_drop_client<std.Box<State>>()
+}

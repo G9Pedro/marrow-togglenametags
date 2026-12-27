@@ -1,0 +1,19 @@
+{
+  "key.category.minecraft.toggle_nametags": "Toggle Nametags",
+  "key.togglenametags.nametags": "Toggle Nametags",
+  "key.togglenametags.bossbar": "Toggle Boss Bar",
+  "key.togglenametags.self": "Show your own nametag",
+  "config.togglenametags.title": "Toggle Nametags",
+  "config.togglenametags.renderNametags": "Show all nametags",
+  "config.togglenametags.renderSelfNametag": "Show your own nametag",
+  "config.togglenametags.renderBossbar": "Show the bossbar",
+  "config.togglenametags.nametagOpacity": "Nametag Opacity",
+  "config.togglenametags.renderNametagTextShadow": "Show nametag text shadow",
+  "message.togglenametags.nametags.shown": "Nametags are now shown!",
+  "message.togglenametags.nametags.hidden": "Nametags are now hidden!",
+  "message.togglenametags.nametags.hidden_except_yours": "Nametags are now hidden (except yours)!",
+  "message.togglenametags.bossbar.shown": "The bossbar is visible!",
+  "message.togglenametags.bossbar.hidden": "The bossbar is hidden!",
+  "message.togglenametags.self.shown": "Your nametag is visible!",
+  "message.togglenametags.self.hidden": "Your nametag is hidden!"
+}

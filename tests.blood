@@ -1,0 +1,185 @@
+namespace togglenametags
+
+priv fn at(x: f64) -> marrow.Vec3d { marrow.Vec3d { x: x, y: 64.0f64, z: 0.5f64 } }
+
+priv fn mob(s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, x: f64, name: Option<str>) -> ai.EntityId {
+    let e: ai.EntityId = marrow.sim_add_entity(s, "minecraft:zombie", 0i32, at(x), 0.3f32, 1.95f32, 20.0f32)
+    marrow.sim_set_entity_custom_name(s, e, name)
+    e
+}
+
+priv fn press(s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, id: str) needs { marrow.Core, marrow.Input, marrow.Ui, marrow.Save, marrow.WorldRead, marrow.Gpu } {
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(s, |mut st: marrow.SimState| {
+        marrow.sim_tap_keybind(mut st, marrow.channel_hash(id))
+    })
+    on_client_tick()
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(s, |mut st: marrow.SimState| {
+        st.keybinds.just_pressed.clear()
+    })
+}
+
+priv fn messages(s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>) -> str {
+    std.sync.Shared.with_mutex<marrow.SimState, str>(s, |mut st: marrow.SimState| -> str {
+        let out: str = ""
+        for i in 0u64..st.local_messages.len() {
+            out.push(st.local_messages[i].text)
+        }
+        st.local_messages.clear()
+        out
+    })
+}
+
+test "the nametag key hides players and named mobs, and shows them again" {
+    let s = marrow.sim_new()
+    defer marrow.sim_close(move s)
+    let named: ai.EntityId = mob(s, 3.0f64, .Some("Bob"))
+    let plain: ai.EntityId = mob(s, 4.0f64, .None)
+    let _: ai.EntityId = marrow.sim_add_player(s, 7u32, 0i32, at(5.0f64))
+    provide { marrow.SimHost(s) } {
+        on_init()
+        on_client_tick()
+        assert !marrow.sim_entity_name_tag_is_hidden(s, named)
+        press(s, "togglenametags:nametags")
+        assert marrow.sim_entity_name_tag_is_hidden(s, named)
+        assert marrow.sim_entity_name_tag_is_hidden(s, marrow.player_entity(7u32))
+        assert !marrow.sim_entity_name_tag_is_hidden(s, plain)
+        assert messages(s).contains("message.togglenametags.nametags.hidden\"")
+        // A mob that arrives later is hidden on the next tick.
+        let late: ai.EntityId = mob(s, 6.0f64, .Some("Late"))
+        on_client_tick()
+        assert marrow.sim_entity_name_tag_is_hidden(s, late)
+        press(s, "togglenametags:nametags")
+        assert !marrow.sim_entity_name_tag_is_hidden(s, named)
+        assert !marrow.sim_entity_name_tag_is_hidden(s, late)
+        assert !marrow.sim_entity_name_tag_is_hidden(s, marrow.player_entity(7u32))
+        assert messages(s).contains("message.togglenametags.nametags.shown")
+        on_shutdown()
+    }
+}
+
+test "with more than 256 names around the nearest are hidden" {
+    let s = marrow.sim_new()
+    defer marrow.sim_close(move s)
+    // Farthest first, so that the order of the query is not the order by distance.
+    let far: ai.EntityId = mob(s, 60.0f64, .Some("far"))
+    for i in 0u64..255u64 {
+        let _: ai.EntityId = mob(s, 2.0f64 + i.to_f64() * 0.01f64, .Some("crowd"))
+    }
+    let near: ai.EntityId = mob(s, 1.0f64, .Some("near"))
+    let edge: ai.EntityId = mob(s, 59.0f64, .Some("edge"))
+    provide { marrow.SimHost(s) } {
+        on_init()
+        press(s, "togglenametags:nametags")
+        assert marrow.sim_entity_name_tag_is_hidden(s, near)
+        assert !marrow.sim_entity_name_tag_is_hidden(s, far)
+        assert !marrow.sim_entity_name_tag_is_hidden(s, edge)
+        on_shutdown()
+        assert !marrow.sim_entity_name_tag_is_hidden(s, near)
+    }
+}
+
+test "the boss bar key hides only the boss bar, and the choice is kept" {
+    let s = marrow.sim_new()
+    defer marrow.sim_close(move s)
+    provide { marrow.SimHost(s) } {
+        on_init()
+        assert marrow.sim_hud_suppress_mask(s) == 0u32
+        press(s, "togglenametags:bossbar")
+        assert marrow.sim_hud_suppress_mask(s) == marrow.HUD_SUPPRESS_BOSSBAR
+        assert messages(s).contains("message.togglenametags.bossbar.hidden")
+        assert marrow.Save.cfg_get("renderBossbar", "") == "false"
+        on_shutdown()
+        assert marrow.sim_hud_suppress_mask(s) == 0u32
+        // The next start reads it back.
+        on_init()
+        assert marrow.sim_hud_suppress_mask(s) == marrow.HUD_SUPPRESS_BOSSBAR
+        press(s, "togglenametags:bossbar")
+        assert marrow.sim_hud_suppress_mask(s) == 0u32
+        on_shutdown()
+    }
+}
+
+test "the settings screen's save takes effect at once" {
+    let s = marrow.sim_new()
+    defer marrow.sim_close(move s)
+    let named: ai.EntityId = mob(s, 3.0f64, .Some("Bob"))
+    provide { marrow.SimHost(s) } {
+        on_init()
+        marrow.Save.cfg_set("renderNametags", "false")
+        on_config_reload()
+        on_client_tick()
+        assert marrow.sim_entity_name_tag_is_hidden(s, named)
+        marrow.Save.cfg_set("renderNametags", "true")
+        on_config_reload()
+        on_client_tick()
+        assert !marrow.sim_entity_name_tag_is_hidden(s, named)
+        on_shutdown()
+    }
+}
+
+test "your own name shows when you ask for it, also with all other nametags hidden" {
+    let s = marrow.sim_new()
+    defer marrow.sim_close(move s)
+    let _: ai.EntityId = marrow.sim_add_player(s, 7u32, 0i32, at(0.5f64))
+    let _: ai.EntityId = marrow.sim_add_player(s, 8u32, 0i32, at(3.0f64))
+    marrow.sim_set_local_player_entity(s, marrow.player_entity(7u32))
+    provide { marrow.SimHost(s) } {
+        on_init()
+        on_client_tick()
+        assert !marrow.sim_own_name_tag_shown(s)
+        press(s, "togglenametags:self")
+        assert messages(s).contains("message.togglenametags.self.shown")
+        assert marrow.sim_own_name_tag_shown(s)
+        press(s, "togglenametags:nametags")
+        assert messages(s).contains("hidden_except_yours")
+        assert !marrow.sim_entity_name_tag_is_hidden(s, marrow.player_entity(7u32))
+        assert marrow.sim_entity_name_tag_is_hidden(s, marrow.player_entity(8u32))
+        press(s, "togglenametags:self")
+        assert !marrow.sim_own_name_tag_shown(s)
+        on_shutdown()
+    }
+}
+
+test "the opacity and text shadow options style the name tags" {
+    let s = marrow.sim_new()
+    defer marrow.sim_close(move s)
+    provide { marrow.SimHost(s) } {
+        on_init()
+        let (alpha, flags) = marrow.sim_name_tag_style(s)
+        assert alpha == marrow.NAME_TAG_BG_INHERIT && flags == 0u32
+        marrow.Save.cfg_set("nametagOpacity", "0.5")
+        marrow.Save.cfg_set("renderNametagTextShadow", "true")
+        on_config_reload()
+        let (half, shadow) = marrow.sim_name_tag_style(s)
+        assert half == 0.125f32 && shadow == marrow.NAME_TAG_SHADOW
+        marrow.Save.cfg_set("nametagOpacity", "-3")
+        on_config_reload()
+        let (none, _) = marrow.sim_name_tag_style(s)
+        assert none == 0.0f32
+        on_shutdown()
+        let (after, plain) = marrow.sim_name_tag_style(s)
+        assert after == marrow.NAME_TAG_BG_INHERIT && plain == 0u32
+    }
+}
+
+test "a tick with everything shown does nothing to any entity" {
+    let s = marrow.sim_new()
+    defer marrow.sim_close(move s)
+    let named: ai.EntityId = mob(s, 3.0f64, .Some("Bob"))
+    provide { marrow.SimHost(s) } {
+        on_init()
+        for _ in 0u32..5u32 {
+            on_client_tick()
+        }
+        assert !marrow.sim_entity_name_tag_is_hidden(s, named)
+        assert messages(s) == ""
+        let .Some(lease) = marrow.state_claim_client<std.Box<State>>() { fresh() } else {
+            assert false
+            return
+        }
+        let v: [State] = std.Box.view_of_mut<State>(mut lease.value)
+        assert v[0u64].hidden.is_empty()
+        marrow.state_release<std.Box<State>>(move lease)
+        on_shutdown()
+    }
+}

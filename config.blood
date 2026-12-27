@@ -1,0 +1,12 @@
+namespace togglenametags
+
+/// The settings screen Marrow draws. The keys change the first three options.
+pub fn config_schema() -> content.CfgSchema {
+    let s: content.CfgSchema = content.CfgSchema.for_mod("togglenametags")
+    content.CfgSchema.add(mut s, content.CfgField.flag("renderNametags", true).client())
+    content.CfgSchema.add(mut s, content.CfgField.flag("renderSelfNametag", false).client())
+    content.CfgSchema.add(mut s, content.CfgField.flag("renderBossbar", true).client())
+    content.CfgSchema.add(mut s, content.CfgField.float("nametagOpacity", 0.0f64, 1.0f64, 1.0f64).client())
+    content.CfgSchema.add(mut s, content.CfgField.flag("renderNametagTextShadow", false).client())
+    s
+}
